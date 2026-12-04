@@ -1,3 +1,4 @@
+
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -12,19 +13,44 @@ from app.routes import api_router
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    # Only the upload directory is created here; tables are managed by Alembic migrations.
+    # Create required upload directories.
+    # Database tables are managed by Alembic migrations.
     settings = get_settings()
-    for directory in (settings.upload_dir, settings.originals_dir, settings.processed_dir):
+
+    for directory in (
+        settings.upload_dir,
+        settings.originals_dir,
+        settings.processed_dir,
+    ):
         directory.mkdir(parents=True, exist_ok=True)
+
     yield
 
 
 def create_app() -> FastAPI:
     settings = get_settings()
-    app = FastAPI(title="PCCIS API", version="0.1.0", lifespan=lifespan)
+
+    app = FastAPI(
+        title="PCCIS API",
+        version="0.1.0",
+        lifespan=lifespan,
+    )
+
+    # Existing configured origins
+    configured_origins = {
+        origin.rstrip("/")
+        for origin in settings.cors_origins
+        if origin
+    }
+
+    # Production frontend URL
+    configured_origins.add(
+        "https://pccis-dashboard-2-1.onrender.com"
+    )
+
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=list(settings.cors_origins),
+        allow_origins=sorted(configured_origins),
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
@@ -32,17 +58,32 @@ def create_app() -> FastAPI:
     )
 
     @app.exception_handler(RequestValidationError)
-    async def validation_error_handler(_request: Request, exc: RequestValidationError):
-        # FastAPI's default 422 body echoes the submitted value ("input"), which would send
-        # passwords back to the client and into logs. Return only where/what/why.
-        errors = [{"loc": e["loc"], "msg": e["msg"], "type": e["type"]} for e in exc.errors()]
-        return JSONResponse(status_code=422, content={"detail": jsonable_encoder(errors)})
+    async def validation_error_handler(
+        _request: Request,
+        exc: RequestValidationError,
+    ):
+        # Avoid returning submitted values such as passwords.
+        errors = [
+            {
+                "loc": error["loc"],
+                "msg": error["msg"],
+                "type": error["type"],
+            }
+            for error in exc.errors()
+        ]
 
+        return JSONResponse(
+            status_code=422,
+            content={
+                "detail": jsonable_encoder(errors)
+            },
+        )
+
+    # Register API routes
     app.include_router(api_router)
 
     @app.get("/", tags=["system"])
     def root():
-        """Small service-discovery response; the React UI is hosted separately."""
         return {
             "service": "PCCIS API",
             "status": "ok",
